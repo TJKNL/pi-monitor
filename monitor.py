@@ -23,7 +23,8 @@ HOST = os.environ.get("HOST", "0.0.0.0")
 PORT = int(os.environ.get("PORT", "8099"))
 SAMPLE_INTERVAL = max(2, int(os.environ.get("SAMPLE_INTERVAL", "5")))
 PROC_HISTORY_INTERVAL = max(10, int(os.environ.get("PROC_HISTORY_INTERVAL", "30")))
-FLUSH_INTERVAL = max(SAMPLE_INTERVAL, int(os.environ.get("FLUSH_INTERVAL", "15")))
+FLUSH_INTERVAL = max(SAMPLE_INTERVAL, int(os.environ.get("FLUSH_INTERVAL", "60")))
+CLIENT_ACTIVE_WINDOW = max(30, PROC_HISTORY_INTERVAL)
 RAW_RETENTION_SEC = int(os.environ.get("RAW_RETENTION_SEC", str(24 * 3600)))
 ROLLUP_RETENTION_SEC = int(os.environ.get("ROLLUP_RETENTION_SEC", str(14 * 24 * 3600)))
 PROC_RETENTION_SEC = int(os.environ.get("PROC_RETENTION_SEC", str(24 * 3600)))
@@ -259,7 +260,7 @@ def init_db(db_path: Path) -> sqlite3.Connection:
         );
 
         CREATE INDEX IF NOT EXISTS idx_proc_ts ON proc_samples(ts);
-        CREATE INDEX IF NOT EXISTS idx_proc_name_ts ON proc_samples(name, ts);
+        DROP INDEX IF EXISTS idx_proc_name_ts;
         """
     )
     conn.commit()
@@ -281,6 +282,13 @@ class Collector:
         self._prev_cpu: dict[str, list[int]] | None = None
         self._prev_procs: dict[int, tuple[int, int]] = {}
         self._prev_proc_time: float | None = None
+        self._proc_meta_cache: dict[tuple[int, int, str], tuple[str, str, str]] = {}
+        self._prev_proc_total_cpu: int | None = None
+        self._last_proc_scan: float = 0.0
+        self._last_client_activity: float = 0.0
+        self._last_top_procs: list[dict] = []
+        self._last_self_rss: int = 0
+        self._last_sampled_procs: int = 0
         self._prev_net: dict[str, tuple[int, int]] | None = None
         self._prev_net_time: float | None = None
         self._prev_disk: tuple[int, int] | None = None
@@ -297,6 +305,9 @@ class Collector:
         self._last_flush: float = time.time()
         self._last_proc_persist: float = 0.0
         self._last_prune: float = 0.0
+
+    def note_client_activity(self) -> None:
+        self._last_client_activity = time.time()
 
     def _read_cpu_stat(self) -> dict[str, list[int]]:
         out: dict[str, list[int]] = {}
@@ -454,6 +465,7 @@ class Collector:
 
     def _read_procs(self, now: float, mem_total: int, total_cpu_delta: int | None) -> list[dict]:
         new_prev: dict[int, tuple[int, int]] = {}
+        new_meta: dict[tuple[int, int, str], tuple[str, str, str]] = {}
         procs: list[dict] = []
         dt = (now - self._prev_proc_time) if self._prev_proc_time is not None else 0.0
 
@@ -504,23 +516,30 @@ class Collector:
             rss_bytes = rss_pages * PAGE_SIZE
             mem_pct = (rss_bytes / mem_total * 100.0) if mem_total else 0.0
 
-            uid = -1
-            try:
-                uid = os.stat(base).st_uid
-            except OSError:
-                pass
-            user = uid_to_name(uid) if uid >= 0 else "?"
+            meta_key = (pid, starttime, comm)
+            cached = self._proc_meta_cache.get(meta_key)
+            if cached is not None:
+                user, display_cmd, name = cached
+            else:
+                uid = -1
+                try:
+                    uid = os.stat(base).st_uid
+                except OSError:
+                    pass
+                user = uid_to_name(uid) if uid >= 0 else "?"
 
-            cmdline = ""
-            try:
-                with open(f"{base}/cmdline", "rb") as f:
-                    raw_cmd = f.read()
-                if raw_cmd:
-                    cmdline = raw_cmd.replace(b"\x00", b" ").decode("utf-8", errors="replace").strip()
-            except OSError:
-                pass
-            safe_cmd = redact_cmdline(cmdline)
-            name = friendly_proc_name(comm, safe_cmd)
+                cmdline = ""
+                try:
+                    with open(f"{base}/cmdline", "rb") as f:
+                        raw_cmd = f.read()
+                    if raw_cmd:
+                        cmdline = raw_cmd.replace(b"\x00", b" ").decode("utf-8", errors="replace").strip()
+                except OSError:
+                    pass
+                safe_cmd = redact_cmdline(cmdline)
+                name = friendly_proc_name(comm, safe_cmd)
+                display_cmd = safe_cmd or comm
+            new_meta[meta_key] = (user, display_cmd, name)
 
             procs.append(
                 {
@@ -528,7 +547,7 @@ class Collector:
                     "name": name,
                     "comm": comm,
                     "user": user,
-                    "cmdline": safe_cmd or comm,
+                    "cmdline": display_cmd,
                     "cpu": round(min(100.0, cpu_pct), 2),
                     "cpu_core": round(min(NUM_CPUS * 100.0, cpu_core_pct), 1),
                     "mem_bytes": rss_bytes,
@@ -539,6 +558,7 @@ class Collector:
             )
 
         self._prev_procs = new_prev
+        self._proc_meta_cache = new_meta
         self._prev_proc_time = now
         return procs
 
@@ -580,13 +600,58 @@ class Collector:
 
         self._prev_cpu = cur_cpu
 
+        cur_total_cpu_sum = sum(cur_cpu["cpu"]) if "cpu" in cur_cpu else None
         mem = self._read_meminfo()
         temp = self._read_temp()
         throttle_mask = self._poll_throttle(now)
         load1, load5, load15, procs_running, procs_total, uptime = self._read_load_uptime()
         disk = self._read_disk(now)
         net_rx_bps, net_tx_bps, ifaces = self._read_net(now)
-        procs = self._read_procs(now, mem["total"], total_cpu_delta)
+
+        need_proc_persist = (
+            total_cpu_delta is not None
+            and (now - self._last_proc_persist >= PROC_HISTORY_INTERVAL)
+        )
+        client_active = (now - self._last_client_activity) <= CLIENT_ACTIVE_WINDOW
+        should_scan_procs = (
+            self._prev_proc_time is None
+            or total_cpu_delta is None
+            or need_proc_persist
+            or client_active
+            or (now - self._last_proc_scan >= PROC_HISTORY_INTERVAL)
+        )
+
+        procs: list[dict] | None = None
+        hist_procs: list[dict] = []
+        my_pid = os.getpid()
+        if should_scan_procs:
+            proc_total_cpu_delta = None
+            if cur_total_cpu_sum is not None and self._prev_proc_total_cpu is not None:
+                delta = cur_total_cpu_sum - self._prev_proc_total_cpu
+                if delta > 0:
+                    proc_total_cpu_delta = delta
+            procs = self._read_procs(now, mem["total"], proc_total_cpu_delta)
+            self._prev_proc_total_cpu = cur_total_cpu_sum
+            self._last_proc_scan = now
+
+            by_cpu = sorted(procs, key=lambda p: (p["cpu"], p["mem_bytes"]), reverse=True)
+            by_mem = sorted(procs, key=lambda p: (p["mem_bytes"], p["cpu"]), reverse=True)
+            hist_pids = set()
+            for p in by_cpu[:12] + by_mem[:12]:
+                if p["pid"] not in hist_pids:
+                    hist_pids.add(p["pid"])
+                    hist_procs.append(p)
+
+            self_rss = 0
+            for p in procs:
+                if p["pid"] == my_pid:
+                    self_rss = p["mem_bytes"]
+                    break
+            self._last_top_procs = hist_procs[:20]
+            self._last_self_rss = self_rss
+            self._last_sampled_procs = len(procs)
+        else:
+            self_rss = self._last_self_rss
 
         sample = {
             "ts": ts,
@@ -615,23 +680,6 @@ class Collector:
             "procs_running": procs_running,
         }
 
-        by_cpu = sorted(procs, key=lambda p: (p["cpu"], p["mem_bytes"]), reverse=True)
-        by_mem = sorted(procs, key=lambda p: (p["mem_bytes"], p["cpu"]), reverse=True)
-
-        hist_pids = set()
-        hist_procs = []
-        for p in by_cpu[:12] + by_mem[:12]:
-            if p["pid"] not in hist_pids:
-                hist_pids.add(p["pid"])
-                hist_procs.append(p)
-
-        self_rss = 0
-        my_pid = os.getpid()
-        for p in procs:
-            if p["pid"] == my_pid:
-                self_rss = p["mem_bytes"]
-                break
-
         snapshot = {
             "ts": ts,
             "host": HOSTNAME,
@@ -657,8 +705,8 @@ class Collector:
             "throttle": decode_throttle(throttle_mask),
             "disk": disk,
             "net": {"rx_bps": net_rx_bps, "tx_bps": net_tx_bps, "interfaces": ifaces},
-            "procs_summary": {"total": procs_total, "running": procs_running, "sampled": len(procs)},
-            "top_procs": hist_procs[:20],
+            "procs_summary": {"total": procs_total, "running": procs_running, "sampled": self._last_sampled_procs},
+            "top_procs": self._last_top_procs,
             "daemon": {
                 "pid": my_pid,
                 "rss_bytes": self_rss,
@@ -670,11 +718,12 @@ class Collector:
         if total_cpu_delta is not None:
             with self.state_lock:
                 self.latest_snapshot = snapshot
-                self.latest_procs = procs
+                if procs is not None:
+                    self.latest_procs = procs
                 self.recent_samples.append(sample)
                 self._pending_samples.append(sample)
                 self._accumulate_rollup(sample)
-                if now - self._last_proc_persist >= PROC_HISTORY_INTERVAL:
+                if need_proc_persist:
                     self._last_proc_persist = now
                     for p in hist_procs[:24]:
                         self._pending_procs.append(
@@ -701,7 +750,8 @@ class Collector:
         else:
             with self.state_lock:
                 self.latest_snapshot = snapshot
-                self.latest_procs = procs
+                if procs is not None:
+                    self.latest_procs = procs
 
         return snapshot
 
@@ -1009,20 +1059,19 @@ class Collector:
 
     def get_snapshot_at(self, target_ts: int) -> dict:
         with self.db_lock:
-            cur = self.conn.execute(
-                """
-                SELECT ts, ABS(ts - ?) AS diff
-                FROM proc_samples
-                ORDER BY diff ASC
-                LIMIT 1
-                """,
+            before = self.conn.execute(
+                "SELECT ts FROM proc_samples WHERE ts <= ? ORDER BY ts DESC LIMIT 1",
                 (target_ts,),
-            )
-            row = cur.fetchone()
-            if not row:
+            ).fetchone()
+            after = self.conn.execute(
+                "SELECT ts FROM proc_samples WHERE ts >= ? ORDER BY ts ASC LIMIT 1",
+                (target_ts,),
+            ).fetchone()
+            candidates = [r["ts"] for r in (before, after) if r is not None]
+            if not candidates:
                 return {"requested_ts": target_ts, "matched_ts": None, "items": []}
-            matched_ts = row["ts"]
-            diff = row["diff"]
+            matched_ts = min(candidates, key=lambda t: abs(t - target_ts))
+            diff = abs(matched_ts - target_ts)
             cur = self.conn.execute(
                 """
                 SELECT pid, name, comm, user, cmdline, cpu, cpu_core, mem_bytes, mem_pct, state, threads
@@ -1114,6 +1163,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             )
             return
         if path == "/api/live":
+            self.collector.note_client_activity()
             with self.collector.state_lock:
                 snap = self.collector.latest_snapshot
             if snap is None:
@@ -1127,6 +1177,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         if path == "/api/processes":
             mode = qs.get("range", ["now"])[0]
+            if mode == "now":
+                self.collector.note_client_activity()
             sort_by = qs.get("sort", ["cpu"])[0]
             query = qs.get("q", [""])[0]
             try:

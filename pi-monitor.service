@@ -10,6 +10,8 @@ Environment=HOST=0.0.0.0
 Environment=PORT=8099
 Environment=SAMPLE_INTERVAL=5
 Environment=PROC_HISTORY_INTERVAL=30
+Nice=10
+IOSchedulingClass=idle
 Restart=on-failure
 RestartSec=3
 

@@ -343,7 +343,11 @@
     procs: [],
     refreshMs: 5000,
     timer: null,
-    lastLiveOk: 0
+    lastLiveOk: 0,
+    lastHistoryFetch: 0,
+    lastHistoryRange: null,
+    lastRangeProcFetch: 0,
+    lastRangeProcKey: ""
   };
 
   var chartMeta = {};
@@ -799,7 +803,7 @@
     if (state.procMode === "pinned") state.procMode = "now";
     updateModeButtons();
     renderCharts();
-    fetchProcesses();
+    fetchProcesses(true);
   }
 
   function updateModeButtons() {
@@ -912,7 +916,15 @@
     });
   }
 
-  function fetchLiveAndHistory() {
+  function historyRefreshMinMs(range) {
+    if (range === "15m") return 5000;
+    if (range === "1h") return 15000;
+    if (range === "6h") return 30000;
+    if (range === "24h" || range === "7d") return 60000;
+    return 15000;
+  }
+
+  function fetchLiveAndHistory(forceHistory) {
     var pLive = fetchJSON("/api/live").then(function (d) {
       state.lastLiveOk = Date.now();
       el("statusDot").className = "brand-dot";
@@ -921,18 +933,40 @@
       el("statusDot").className = "brand-dot err";
     });
 
-    var pHist = fetchJSON("/api/history?range=" + encodeURIComponent(state.range)).then(function (d) {
-      state.history = d.points || [];
-      state.historySource = d.source || "raw";
-      renderCharts();
-    }).catch(function () {});
+    var now = Date.now();
+    var needHistory = !!forceHistory ||
+      state.lastHistoryRange !== state.range ||
+      (now - state.lastHistoryFetch) >= historyRefreshMinMs(state.range);
+
+    var pHist = Promise.resolve();
+    if (needHistory) {
+      var reqRange = state.range;
+      state.lastHistoryFetch = now;
+      state.lastHistoryRange = reqRange;
+      pHist = fetchJSON("/api/history?range=" + encodeURIComponent(reqRange)).then(function (d) {
+        state.lastHistoryFetch = Date.now();
+        state.lastHistoryRange = reqRange;
+        state.history = d.points || [];
+        state.historySource = d.source || "raw";
+        renderCharts();
+      }).catch(function () {});
+    }
 
     return Promise.all([pLive, pHist]);
   }
 
-  function fetchProcesses() {
+  function fetchProcesses(force) {
     if (state.procMode === "pinned") { renderProcesses(); return Promise.resolve(); }
     var rng = state.procMode === "range" ? (state.range === "7d" ? "24h" : state.range) : "now";
+    if (state.procMode === "range") {
+      var key = rng + "|" + state.procSort + "|" + state.procQuery;
+      var now = Date.now();
+      if (!force && key === state.lastRangeProcKey && (now - state.lastRangeProcFetch) < 30000) {
+        return Promise.resolve();
+      }
+      state.lastRangeProcFetch = now;
+      state.lastRangeProcKey = key;
+    }
     var url = "/api/processes?range=" + encodeURIComponent(rng) +
       "&sort=" + encodeURIComponent(state.procSort) +
       "&limit=40&q=" + encodeURIComponent(state.procQuery);
@@ -942,14 +976,15 @@
     }).catch(function () {});
   }
 
-  function refreshAll() {
-    fetchLiveAndHistory().then(fetchProcesses);
+  function refreshAll(force) {
+    if (!force && document.hidden) return;
+    fetchLiveAndHistory(!!force).then(function () { return fetchProcesses(!!force); });
   }
 
   function restartTimer() {
     if (state.timer) { clearInterval(state.timer); state.timer = null; }
-    if (state.refreshMs > 0) {
-      state.timer = setInterval(refreshAll, state.refreshMs);
+    if (state.refreshMs > 0 && !document.hidden) {
+      state.timer = setInterval(function () { refreshAll(false); }, state.refreshMs);
     }
   }
 
@@ -961,7 +996,7 @@
     var btns = el("rangeSeg").querySelectorAll("button");
     for (var i = 0; i < btns.length; i++) btns[i].classList.toggle("active", btns[i] === b);
     updateModeButtons();
-    refreshAll();
+    refreshAll(true);
   });
 
   el("ioSeg").addEventListener("click", function (ev) {
@@ -978,7 +1013,7 @@
     if (!b) return;
     state.procMode = b.getAttribute("data-mode");
     updateModeButtons();
-    fetchProcesses();
+    fetchProcesses(true);
   });
 
   el("clearPinBtn").addEventListener("click", clearPin);
@@ -989,14 +1024,14 @@
     state.procSort = b.getAttribute("data-sort");
     var btns = el("procSortSeg").querySelectorAll("button");
     for (var i = 0; i < btns.length; i++) btns[i].classList.toggle("active", btns[i] === b);
-    fetchProcesses();
+    fetchProcesses(true);
   });
 
   var searchTimer = null;
   el("procSearch").addEventListener("input", function () {
     state.procQuery = this.value;
     clearTimeout(searchTimer);
-    searchTimer = setTimeout(fetchProcesses, 150);
+    searchTimer = setTimeout(function () { fetchProcesses(true); }, 150);
   });
 
   el("refreshSel").addEventListener("change", function () {
@@ -1004,13 +1039,22 @@
     restartTimer();
   });
 
-  el("refreshBtn").addEventListener("click", refreshAll);
+  el("refreshBtn").addEventListener("click", function () { refreshAll(true); });
+
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) {
+      if (state.timer) { clearInterval(state.timer); state.timer = null; }
+    } else if (state.refreshMs > 0) {
+      refreshAll(true);
+      restartTimer();
+    }
+  });
 
   window.addEventListener("resize", renderCharts);
 
   ["chartCpu", "chartMem", "chartTemp", "chartIo"].forEach(bindChartInteractions);
 
-  refreshAll();
+  refreshAll(true);
   restartTimer();
 })();
 </script>
