@@ -463,7 +463,7 @@
     } else {
       el("kpiTemp").textContent = "—";
     }
-    el("kpiTempSub").textContent = (snap.throttle && snap.throttle.ok) ? "No throttling" : ("Throttled: " + (snap.throttle ? snap.throttle.raw : "?"));
+    el("kpiTempSub").textContent = (!snap.throttle || snap.throttle.raw === null) ? "vcgencmd n/a" : (snap.throttle.ok ? "No throttling" : ("Throttled: " + snap.throttle.raw));
 
     el("kpiDisk").textContent = fmtBytes(snap.disk.used);
     el("kpiDiskPct").textContent = snap.disk.pct.toFixed(1) + "%";

@@ -1,0 +1,32 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run pytest -v
+      - run: python3 -m unittest discover -s tests -v
+      - name: Check dashboard JavaScript syntax
+        run: |
+          TMPJS="$(mktemp /tmp/pi-monitor-check.XXXXXX.js)"
+          trap 'rm -f "$TMPJS"' EXIT
+          python3 -c 'import re,pathlib,sys; h=pathlib.Path("pi_monitor/static/index.html").read_text(); m=re.search(r"<script>(.*)</script>",h,re.S); assert m, "no script tag"; pathlib.Path(sys.argv[1]).write_text(m.group(1))' "$TMPJS"
+          node --check "$TMPJS"
+      - name: Build wheel and verify static asset is bundled
+        run: |
+          uv build --out-dir dist
+          python3 -c 'import glob,zipfile; whls=glob.glob("dist/*.whl"); assert whls, "no wheel"; names=zipfile.ZipFile(whls[0]).namelist(); assert "pi_monitor/static/index.html" in names, f"missing static asset in {names}"'

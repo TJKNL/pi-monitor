@@ -4,8 +4,10 @@ After=network.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/Projects/pi-monitor
-ExecStart=/usr/bin/python3 %h/Projects/pi-monitor/monitor.py
+# Adjust these paths if you cloned pi-monitor somewhere other than ~/pi-monitor,
+# or replace ExecStart with your installed `pi-monitor` binary (e.g. from `uv tool install`).
+WorkingDirectory=%h/pi-monitor
+ExecStart=/usr/bin/python3 %h/pi-monitor/monitor.py
 Environment=HOST=0.0.0.0
 Environment=PORT=8099
 Environment=SAMPLE_INTERVAL=5
