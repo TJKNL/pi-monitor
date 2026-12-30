@@ -1,0 +1,1018 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pi Monitor</title>
+<style>
+  :root {
+    --bg: #0b0f14;
+    --panel: #121821;
+    --panel-2: #17202b;
+    --border: #222e3d;
+    --text: #e6edf3;
+    --muted: #8b99ab;
+    --dim: #5d6b7d;
+    --cpu: #38bdf8;
+    --user: #38bdf8;
+    --sys: #f97316;
+    --iowait: #facc15;
+    --mem: #a78bfa;
+    --cache: #60a5fa;
+    --swap: #f59e0b;
+    --temp: #fb7185;
+    --load: #34d399;
+    --rx: #34d399;
+    --tx: #60a5fa;
+    --read: #22d3ee;
+    --write: #f59e0b;
+    --ok: #34d399;
+    --warn: #f59e0b;
+    --crit: #f87171;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font: 13px/1.45 system-ui, -apple-system, Segoe UI, Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+  .num { font-variant-numeric: tabular-nums; }
+  .wrap { max-width: 1440px; margin: 0 auto; padding: 14px 16px 28px; }
+
+  header {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 10px 16px; padding-bottom: 12px; border-bottom: 1px solid var(--border); margin-bottom: 14px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .brand-dot {
+    width: 10px; height: 10px; border-radius: 50%; background: var(--ok);
+    box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.18); flex-shrink: 0;
+  }
+  .brand-dot.stale { background: var(--warn); box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.2); }
+  .brand-dot.err { background: var(--crit); box-shadow: 0 0 0 3px rgba(248, 113, 113, 0.2); }
+  .title { font-size: 16px; font-weight: 650; letter-spacing: -0.01em; white-space: nowrap; }
+  .meta { color: var(--muted); font-size: 12px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 7px; border-radius: 999px; background: var(--panel-2); border: 1px solid var(--border);
+    font-size: 11px; color: var(--muted); white-space: nowrap;
+  }
+  .pill.ok { color: var(--ok); border-color: rgba(52, 211, 153, 0.35); background: rgba(52, 211, 153, 0.08); }
+  .pill.warn { color: var(--warn); border-color: rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.1); }
+  .pill.crit { color: var(--crit); border-color: rgba(248, 113, 113, 0.35); background: rgba(248, 113, 113, 0.1); }
+
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .seg {
+    display: inline-flex; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 8px; padding: 2px; gap: 2px;
+  }
+  .seg button, .btn, select {
+    appearance: none; background: transparent; color: var(--muted); border: 0;
+    border-radius: 6px; padding: 4px 9px; font: inherit; font-size: 12px; cursor: pointer;
+    transition: background 0.12s, color 0.12s;
+  }
+  .seg button:hover, .btn:hover { color: var(--text); background: var(--panel-2); }
+  .seg button.active { background: #1e2d3f; color: var(--text); font-weight: 600; }
+  .btn, select {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 5px 9px; color: var(--text);
+  }
+  select option { background: var(--panel); color: var(--text); }
+
+  .kpis {
+    display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 10px; margin-bottom: 14px;
+  }
+  @media (max-width: 1180px) { .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+  @media (max-width: 640px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 12px 13px; min-width: 0;
+  }
+  .kpi-label {
+    font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted);
+    display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 4px;
+  }
+  .kpi-value { font-size: 22px; font-weight: 680; letter-spacing: -0.02em; line-height: 1.15; }
+  .kpi-sub { font-size: 11px; color: var(--muted); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bar-track { height: 5px; background: #1c2633; border-radius: 999px; overflow: hidden; margin-top: 8px; }
+  .bar-fill { height: 100%; border-radius: 999px; transition: width 0.25s ease; }
+  .cores { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin-top: 8px; }
+  .core-col { display: flex; flex-direction: column; gap: 2px; }
+  .core-track { height: 5px; background: #1c2633; border-radius: 999px; overflow: hidden; }
+  .core-lbl { font-size: 9px; color: var(--dim); text-align: center; }
+
+  .charts {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px; margin-bottom: 14px;
+  }
+  @media (max-width: 900px) { .charts { grid-template-columns: 1fr; } }
+  .chart-card { padding: 12px 13px 10px; }
+  .chart-head {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 6px 10px; margin-bottom: 8px;
+  }
+  .chart-title { font-size: 13px; font-weight: 620; }
+  .legend { display: flex; flex-wrap: wrap; gap: 9px; font-size: 11px; color: var(--muted); }
+  .leg-item { display: inline-flex; align-items: center; gap: 4px; }
+  .swatch { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+  .chart-box { position: relative; height: 190px; width: 100%; }
+  canvas { display: block; width: 100%; height: 100%; cursor: crosshair; }
+
+  .tooltip {
+    position: fixed; z-index: 999; pointer-events: none; display: none;
+    background: rgba(15, 22, 31, 0.96); border: 1px solid #304054; border-radius: 8px;
+    padding: 7px 10px; font-size: 11px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    min-width: 155px;
+  }
+  .tooltip .tt-ts { color: var(--muted); margin-bottom: 4px; font-weight: 600; border-bottom: 1px solid var(--border); padding-bottom: 3px; }
+  .tooltip .tt-row { display: flex; justify-content: space-between; gap: 12px; padding: 1px 0; }
+  .tooltip .tt-k { display: inline-flex; align-items: center; gap: 5px; color: var(--text); }
+  .tooltip .tt-v { font-variant-numeric: tabular-nums; font-weight: 600; }
+
+  .proc-head {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 8px 12px; margin-bottom: 10px;
+  }
+  .proc-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  input[type="search"] {
+    background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 8px;
+    padding: 5px 10px; font: inherit; font-size: 12px; width: 190px; outline: none;
+  }
+  input[type="search"]:focus { border-color: var(--cpu); }
+  .hint { color: var(--dim); font-size: 11px; }
+
+  .table-wrap { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid rgba(34, 46, 61, 0.7); white-space: nowrap; }
+  th {
+    font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted);
+    font-weight: 600; cursor: pointer; user-select: none; position: sticky; top: 0; background: var(--panel);
+  }
+  th:hover { color: var(--text); }
+  th.r, td.r { text-align: right; }
+  tr.proc-row { cursor: pointer; transition: background 0.1s; }
+  tr.proc-row:hover { background: var(--panel-2); }
+  tr.detail-row td { background: #0e141c; color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; white-space: pre-wrap; word-break: break-all; padding: 8px 12px; }
+  .proc-name { font-weight: 600; color: var(--text); }
+  .proc-comm { color: var(--dim); font-size: 11px; margin-left: 5px; }
+  .mini-bar {
+    display: inline-block; width: 54px; height: 6px; background: #1c2633; border-radius: 999px;
+    overflow: hidden; vertical-align: middle; margin-left: 6px;
+  }
+  .mini-bar > span { display: block; height: 100%; border-radius: 999px; }
+
+  footer {
+    margin-top: 14px; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px;
+    color: var(--dim); font-size: 11px;
+  }
+  .iface-list { display: flex; flex-wrap: wrap; gap: 8px; }
+  .empty { color: var(--dim); padding: 18px; text-align: center; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <span id="statusDot" class="brand-dot" title="Collector status"></span>
+      <div>
+        <div class="title" id="hostTitle">Pi Monitor</div>
+        <div class="meta">
+          <span id="modelLabel">Loading…</span>
+          <span>•</span>
+          <span id="uptimeLabel">up —</span>
+          <span id="throttleBadge" class="pill ok" style="display:none"></span>
+        </div>
+      </div>
+    </div>
+    <div class="controls">
+      <div class="seg" id="rangeSeg" role="group" aria-label="Time range">
+        <button data-range="15m">15m</button>
+        <button data-range="1h" class="active">1h</button>
+        <button data-range="6h">6h</button>
+        <button data-range="24h">24h</button>
+        <button data-range="7d">7d</button>
+      </div>
+      <select id="refreshSel" aria-label="Refresh interval">
+        <option value="5000" selected>Refresh 5s</option>
+        <option value="10000">Refresh 10s</option>
+        <option value="30000">Refresh 30s</option>
+        <option value="0">Paused</option>
+      </select>
+      <button class="btn" id="refreshBtn" title="Refresh now">↻</button>
+    </div>
+  </header>
+
+  <section class="kpis">
+    <div class="card">
+      <div class="kpi-label"><span>CPU</span><span id="cpuLoadMeta" class="num">load —</span></div>
+      <div class="kpi-value num" id="kpiCpu">—</div>
+      <div class="kpi-sub num" id="kpiCpuSub">usr — · sys — · io —</div>
+      <div class="cores" id="coreBars"></div>
+    </div>
+    <div class="card">
+      <div class="kpi-label"><span>Memory</span><span id="kpiMemPct" class="num">—</span></div>
+      <div class="kpi-value num" id="kpiMem">—</div>
+      <div class="kpi-sub num" id="kpiMemSub">avail — · cache —</div>
+      <div class="bar-track"><div class="bar-fill" id="barMem" style="width:0%;background:var(--mem)"></div></div>
+    </div>
+    <div class="card">
+      <div class="kpi-label"><span>Swap</span><span id="kpiSwapPct" class="num">—</span></div>
+      <div class="kpi-value num" id="kpiSwap">—</div>
+      <div class="kpi-sub num" id="kpiSwapSub">of —</div>
+      <div class="bar-track"><div class="bar-fill" id="barSwap" style="width:0%;background:var(--swap)"></div></div>
+    </div>
+    <div class="card">
+      <div class="kpi-label"><span>SoC Temp</span><span id="kpiTempBadge" class="pill ok">—</span></div>
+      <div class="kpi-value num" id="kpiTemp">—</div>
+      <div class="kpi-sub" id="kpiTempSub">vcgencmd —</div>
+      <div class="bar-track"><div class="bar-fill" id="barTemp" style="width:0%;background:var(--ok)"></div></div>
+    </div>
+    <div class="card">
+      <div class="kpi-label"><span>Disk /</span><span id="kpiDiskPct" class="num">—</span></div>
+      <div class="kpi-value num" id="kpiDisk">—</div>
+      <div class="kpi-sub num" id="kpiDiskSub">R — · W —</div>
+      <div class="bar-track"><div class="bar-fill" id="barDisk" style="width:0%;background:var(--read)"></div></div>
+    </div>
+    <div class="card">
+      <div class="kpi-label"><span>Network</span><span id="kpiNetMeta">live</span></div>
+      <div class="kpi-value num" id="kpiNet" style="font-size:18px;line-height:1.38">—</div>
+      <div class="kpi-sub num" id="kpiNetSub">↓ rx · ↑ tx</div>
+      <div class="bar-track"><div class="bar-fill" id="barNet" style="width:0%;background:var(--rx)"></div></div>
+    </div>
+  </section>
+
+  <section class="charts">
+    <div class="card chart-card">
+      <div class="chart-head">
+        <div class="chart-title">CPU Usage (%)</div>
+        <div class="legend">
+          <span class="leg-item"><i class="swatch" style="background:var(--cpu)"></i>Total</span>
+          <span class="leg-item"><i class="swatch" style="background:var(--sys)"></i>Sys</span>
+          <span class="leg-item"><i class="swatch" style="background:var(--iowait)"></i>I/O Wait</span>
+        </div>
+      </div>
+      <div class="chart-box"><canvas id="chartCpu"></canvas></div>
+    </div>
+
+    <div class="card chart-card">
+      <div class="chart-head">
+        <div class="chart-title">Memory &amp; Swap (%)</div>
+        <div class="legend">
+          <span class="leg-item"><i class="swatch" style="background:var(--mem)"></i>RAM Used</span>
+          <span class="leg-item"><i class="swatch" style="background:var(--cache)"></i>Cached</span>
+          <span class="leg-item"><i class="swatch" style="background:var(--swap)"></i>Swap</span>
+        </div>
+      </div>
+      <div class="chart-box"><canvas id="chartMem"></canvas></div>
+    </div>
+
+    <div class="card chart-card">
+      <div class="chart-head">
+        <div class="chart-title">Temperature (°C) &amp; Load (1m)</div>
+        <div class="legend">
+          <span class="leg-item"><i class="swatch" style="background:var(--temp)"></i>Temp °C</span>
+          <span class="leg-item"><i class="swatch" style="background:var(--load)"></i>Load 1m</span>
+        </div>
+      </div>
+      <div class="chart-box"><canvas id="chartTemp"></canvas></div>
+    </div>
+
+    <div class="card chart-card">
+      <div class="chart-head">
+        <div class="chart-title">Throughput</div>
+        <div class="seg" id="ioSeg">
+          <button data-io="net" class="active">Network</button>
+          <button data-io="disk">Disk I/O</button>
+        </div>
+      </div>
+      <div class="chart-box"><canvas id="chartIo"></canvas></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="proc-head">
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px">
+        <div class="chart-title" id="procTitle">Processes</div>
+        <div class="seg" id="procModeSeg">
+          <button data-mode="now" class="active">Live now</button>
+          <button data-mode="range">Top hogs (<span id="procRangeLbl">1h</span>)</button>
+          <button data-mode="pinned" id="pinnedBtn" style="display:none">Pinned</button>
+        </div>
+        <button class="btn" id="clearPinBtn" style="display:none;padding:3px 8px;font-size:11px">Clear pin</button>
+      </div>
+      <div class="proc-tools">
+        <span class="hint">Click any chart point to inspect processes then</span>
+        <input type="search" id="procSearch" placeholder="Filter name, PID, user…">
+        <div class="seg" id="procSortSeg">
+          <button data-sort="cpu" class="active">CPU</button>
+          <button data-sort="mem">RAM</button>
+          <button data-sort="name">Name</button>
+        </div>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead id="procThead"></thead>
+        <tbody id="procTbody"><tr><td colspan="7" class="empty">Loading processes…</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer>
+    <div id="ifaceFooter" class="iface-list"></div>
+    <div id="daemonFooter" class="num">pi-monitor</div>
+  </footer>
+</div>
+
+<div id="tooltip" class="tooltip"></div>
+
+<script>
+(function () {
+  "use strict";
+
+  var state = {
+    range: "1h",
+    ioMode: "net",
+    procMode: "now",
+    procSort: "cpu",
+    procQuery: "",
+    pinnedTs: null,
+    pinnedData: null,
+    expandedKey: null,
+    history: [],
+    historySource: "raw",
+    live: null,
+    procs: [],
+    refreshMs: 5000,
+    timer: null,
+    lastLiveOk: 0
+  };
+
+  var chartMeta = {};
+
+  function el(id) { return document.getElementById(id); }
+
+  function fmtBytes(b) {
+    if (b === null || b === undefined || !isFinite(b)) return "—";
+    if (b >= 1073741824) return (b / 1073741824).toFixed(2) + " GB";
+    if (b >= 1048576) return (b / 1048576).toFixed(1) + " MB";
+    if (b >= 1024) return (b / 1024).toFixed(0) + " KB";
+    return Math.round(b) + " B";
+  }
+
+  function fmtRate(bps) {
+    if (bps === null || bps === undefined || !isFinite(bps)) return "—";
+    if (bps >= 1048576) return (bps / 1048576).toFixed(2) + " MB/s";
+    if (bps >= 1024) return (bps / 1024).toFixed(1) + " KB/s";
+    return Math.round(bps) + " B/s";
+  }
+
+  function fmtUptime(sec) {
+    if (!sec || sec < 0) return "—";
+    var d = Math.floor(sec / 86400);
+    var h = Math.floor((sec % 86400) / 3600);
+    var m = Math.floor((sec % 3600) / 60);
+    if (d > 0) return d + "d " + h + "h " + m + "m";
+    if (h > 0) return h + "h " + m + "m";
+    return m + "m " + Math.floor(sec % 60) + "s";
+  }
+
+  function fmtTime(ts, showDate) {
+    var d = new Date(ts * 1000);
+    if (showDate) {
+      return d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    }
+    return d.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", second: state.range === "15m" ? "2-digit" : undefined });
+  }
+
+  function esc(s) {
+    return String(s === null || s === undefined ? "" : s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function thresholdColor(val, warn, crit, base) {
+    if (val >= crit) return "var(--crit)";
+    if (val >= warn) return "var(--warn)";
+    return base;
+  }
+
+  function renderLive(snap) {
+    state.live = snap;
+    el("hostTitle").textContent = snap.host + " · Pi Monitor";
+    el("modelLabel").textContent = snap.model + " (" + snap.cores_count + " cores)";
+    el("uptimeLabel").textContent = "up " + fmtUptime(snap.uptime);
+
+    var tb = el("throttleBadge");
+    if (snap.throttle && snap.throttle.raw !== null) {
+      tb.style.display = "inline-flex";
+      if (snap.throttle.active && snap.throttle.active.length) {
+        tb.className = "pill crit";
+        tb.textContent = snap.throttle.active.join(", ");
+      } else if (snap.throttle.past && snap.throttle.past.length) {
+        tb.className = "pill warn";
+        tb.textContent = "Past event (" + snap.throttle.raw + ")";
+        tb.title = snap.throttle.past.join(", ");
+      } else {
+        tb.className = "pill ok";
+        tb.textContent = "Power OK (" + snap.throttle.raw + ")";
+        tb.title = "No under-voltage or throttling detected";
+      }
+    }
+
+    el("kpiCpu").textContent = snap.cpu.total.toFixed(1) + "%";
+    el("kpiCpu").style.color = thresholdColor(snap.cpu.total, 70, 90, "var(--text)");
+    el("cpuLoadMeta").textContent = "load " + snap.load["1m"].toFixed(2) + " / " + snap.load["5m"].toFixed(2);
+    el("kpiCpuSub").textContent = "usr " + snap.cpu.user.toFixed(1) + "% · sys " + snap.cpu.sys.toFixed(1) + "% · io " + snap.cpu.iowait.toFixed(1) + "%";
+
+    var cb = el("coreBars");
+    var cores = snap.cpu.cores || [];
+    var ch = "";
+    for (var i = 0; i < cores.length; i++) {
+      var v = cores[i];
+      var col = thresholdColor(v, 75, 92, "var(--cpu)");
+      ch += '<div class="core-col"><div class="core-track"><div class="bar-fill" style="width:' + Math.min(100, v) + '%;background:' + col + '"></div></div><div class="core-lbl num">C' + i + " " + Math.round(v) + "%</div></div>";
+    }
+    cb.innerHTML = ch;
+
+    el("kpiMem").textContent = fmtBytes(snap.mem.used);
+    el("kpiMemPct").textContent = snap.mem.pct.toFixed(1) + "%";
+    el("kpiMemSub").textContent = "avail " + fmtBytes(snap.mem.available) + " · cache " + fmtBytes(snap.mem.cached);
+    el("barMem").style.width = Math.min(100, snap.mem.pct) + "%";
+    el("barMem").style.background = thresholdColor(snap.mem.pct, 80, 92, "var(--mem)");
+
+    el("kpiSwap").textContent = fmtBytes(snap.mem.swap_used);
+    el("kpiSwapPct").textContent = snap.mem.swap_pct.toFixed(1) + "%";
+    el("kpiSwapSub").textContent = "of " + fmtBytes(snap.mem.swap_total);
+    el("barSwap").style.width = Math.min(100, snap.mem.swap_pct) + "%";
+    el("barSwap").style.background = thresholdColor(snap.mem.swap_pct, 50, 80, "var(--swap)");
+
+    var t = snap.temp;
+    if (t !== null && t !== undefined) {
+      el("kpiTemp").textContent = t.toFixed(1) + "°C";
+      var tb2 = el("kpiTempBadge");
+      if (t >= 78) { tb2.className = "pill crit"; tb2.textContent = "Hot"; }
+      else if (t >= 68) { tb2.className = "pill warn"; tb2.textContent = "Warm"; }
+      else { tb2.className = "pill ok"; tb2.textContent = "Cool"; }
+      el("barTemp").style.width = Math.min(100, Math.max(5, ((t - 25) / 60) * 100)) + "%";
+      el("barTemp").style.background = thresholdColor(t, 68, 78, "var(--ok)");
+    } else {
+      el("kpiTemp").textContent = "—";
+    }
+    el("kpiTempSub").textContent = (snap.throttle && snap.throttle.ok) ? "No throttling" : ("Throttled: " + (snap.throttle ? snap.throttle.raw : "?"));
+
+    el("kpiDisk").textContent = fmtBytes(snap.disk.used);
+    el("kpiDiskPct").textContent = snap.disk.pct.toFixed(1) + "%";
+    el("kpiDiskSub").textContent = "R " + fmtRate(snap.disk.read_bps) + " · W " + fmtRate(snap.disk.write_bps);
+    el("barDisk").style.width = Math.min(100, snap.disk.pct) + "%";
+    el("barDisk").style.background = thresholdColor(snap.disk.pct, 80, 92, "var(--read)");
+
+    el("kpiNet").textContent = "↓ " + fmtRate(snap.net.rx_bps) + "  ↑ " + fmtRate(snap.net.tx_bps);
+    el("kpiNetSub").textContent = (snap.procs_summary.running || 0) + " run / " + (snap.procs_summary.total || 0) + " procs";
+    var netPeak = Math.max(snap.net.rx_bps, snap.net.tx_bps);
+    el("barNet").style.width = Math.min(100, (netPeak / (5 * 1048576)) * 100) + "%";
+
+    var ifs = snap.net.interfaces || [];
+    el("ifaceFooter").innerHTML = ifs.map(function (ifc) {
+      return '<span class="pill num">' + esc(ifc.name) + ": ↓" + fmtRate(ifc.rx_bps) + " ↑" + fmtRate(ifc.tx_bps) + "</span>";
+    }).join("");
+
+    var dm = snap.daemon || {};
+    el("daemonFooter").textContent =
+      "pi-monitor · sample " + snap.sample_interval + "s · proc hist " + snap.proc_history_interval +
+      "s · collector RSS " + fmtBytes(dm.rss_bytes || 0) + " · DB " + fmtBytes(dm.db_bytes || 0) +
+      " · " + state.history.length + " pts (" + state.historySource + ")";
+  }
+
+  function setupCanvas(id) {
+    var canvas = el(id);
+    var rect = canvas.parentElement.getBoundingClientRect();
+    var dpr = window.devicePixelRatio || 1;
+    var w = Math.max(200, Math.floor(rect.width));
+    var h = Math.max(120, Math.floor(rect.height));
+    if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+    }
+    var ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    return { canvas: canvas, ctx: ctx, w: w, h: h };
+  }
+
+  function drawLineChart(id, cfg) {
+    var sc = setupCanvas(id);
+    var ctx = sc.ctx, w = sc.w, h = sc.h;
+    var pts = state.history;
+    var pad = { l: 42, r: cfg.rightAxis ? 36 : 10, t: 10, b: 22 };
+    var pw = w - pad.l - pad.r;
+    var ph = h - pad.t - pad.b;
+
+    if (!pts || pts.length < 2) {
+      ctx.fillStyle = "#5d6b7d";
+      ctx.font = "12px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("Collecting history…", w / 2, h / 2);
+      chartMeta[id] = null;
+      return;
+    }
+
+    var minTs = pts[0].ts;
+    var maxTs = pts[pts.length - 1].ts;
+    var tsSpan = Math.max(1, maxTs - minTs);
+
+    var yMin = cfg.yMin !== undefined ? cfg.yMin : 0;
+    var yMax = cfg.yMax;
+    if (yMax === undefined || yMax === null) {
+      yMax = 1;
+      for (var s = 0; s < cfg.series.length; s++) {
+        var ser = cfg.series[s];
+        if (ser.axis === "r") continue;
+        for (var i = 0; i < pts.length; i++) {
+          var v = ser.get(pts[i]);
+          if (v !== null && v !== undefined && v > yMax) yMax = v;
+        }
+      }
+      yMax = yMax * 1.15;
+    }
+    var ySpan = Math.max(0.001, yMax - yMin);
+
+    var rMin = 0, rMax = 1;
+    if (cfg.rightAxis) {
+      rMax = 1;
+      for (var s2 = 0; s2 < cfg.series.length; s2++) {
+        var ser2 = cfg.series[s2];
+        if (ser2.axis !== "r") continue;
+        for (var j = 0; j < pts.length; j++) {
+          var rv = ser2.get(pts[j]);
+          if (rv !== null && rv !== undefined && rv > rMax) rMax = rv;
+        }
+      }
+      rMax = Math.max(1, Math.ceil(rMax * 1.25));
+    }
+
+    // Grid
+    ctx.strokeStyle = "rgba(48, 64, 84, 0.55)";
+    ctx.lineWidth = 1;
+    ctx.font = "10px system-ui, sans-serif";
+    var steps = 4;
+    for (var g = 0; g <= steps; g++) {
+      var gy = pad.t + (ph * g) / steps;
+      ctx.beginPath();
+      ctx.moveTo(pad.l, gy);
+      ctx.lineTo(pad.l + pw, gy);
+      ctx.stroke();
+
+      var val = yMax - (ySpan * g) / steps;
+      ctx.fillStyle = "#6c7b8e";
+      ctx.textAlign = "right";
+      ctx.fillText(cfg.fmtY ? cfg.fmtY(val) : Math.round(val), pad.l - 5, gy + 3);
+
+      if (cfg.rightAxis) {
+        var rval = rMax - (rMax * g) / steps;
+        ctx.textAlign = "left";
+        ctx.fillStyle = "#52b788";
+        ctx.fillText(rval.toFixed(rMax <= 4 ? 1 : 0), pad.l + pw + 5, gy + 3);
+      }
+    }
+
+    // X ticks
+    var showDate = state.range === "24h" || state.range === "7d";
+    ctx.fillStyle = "#6c7b8e";
+    ctx.textAlign = "center";
+    var xSteps = pw < 320 ? 3 : 5;
+    for (var xk = 0; xk <= xSteps; xk++) {
+      var tTick = minTs + (tsSpan * xk) / xSteps;
+      var tx = pad.l + (pw * xk) / xSteps;
+      ctx.fillText(fmtTime(tTick, showDate), tx, h - 6);
+    }
+
+    // Optional reference lines
+    if (cfg.refs) {
+      for (var rf = 0; rf < cfg.refs.length; rf++) {
+        var ref = cfg.refs[rf];
+        if (ref.val >= yMin && ref.val <= yMax) {
+          var ry = pad.t + ph - ((ref.val - yMin) / ySpan) * ph;
+          ctx.save();
+          ctx.setLineDash([4, 4]);
+          ctx.strokeStyle = ref.color;
+          ctx.beginPath();
+          ctx.moveTo(pad.l, ry);
+          ctx.lineTo(pad.l + pw, ry);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+
+    function xy(i, val, axis) {
+      var px = pad.l + ((pts[i].ts - minTs) / tsSpan) * pw;
+      var py = axis === "r"
+        ? pad.t + ph - ((val - rMin) / Math.max(0.001, rMax - rMin)) * ph
+        : pad.t + ph - ((val - yMin) / ySpan) * ph;
+      return [px, Math.max(pad.t, Math.min(pad.t + ph, py))];
+    }
+
+    // Pinned vertical marker
+    if (state.pinnedTs !== null && state.pinnedTs >= minTs && state.pinnedTs <= maxTs) {
+      var pinX = pad.l + ((state.pinnedTs - minTs) / tsSpan) * pw;
+      ctx.save();
+      ctx.strokeStyle = "rgba(250, 204, 21, 0.8)";
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(pinX, pad.t);
+      ctx.lineTo(pinX, pad.t + ph);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Series
+    for (var si = cfg.series.length - 1; si >= 0; si--) {
+      var sr = cfg.series[si];
+      var coords = [];
+      for (var pi = 0; pi < pts.length; pi++) {
+        var pv = sr.get(pts[pi]);
+        if (pv === null || pv === undefined || !isFinite(pv)) continue;
+        coords.push(xy(pi, pv, sr.axis));
+      }
+      if (coords.length < 2) continue;
+
+      if (sr.fill) {
+        ctx.beginPath();
+        ctx.moveTo(coords[0][0], pad.t + ph);
+        for (var c1 = 0; c1 < coords.length; c1++) ctx.lineTo(coords[c1][0], coords[c1][1]);
+        ctx.lineTo(coords[coords.length - 1][0], pad.t + ph);
+        ctx.closePath();
+        ctx.fillStyle = sr.fill;
+        ctx.fill();
+      }
+
+      ctx.beginPath();
+      ctx.moveTo(coords[0][0], coords[0][1]);
+      for (var c2 = 1; c2 < coords.length; c2++) ctx.lineTo(coords[c2][0], coords[c2][1]);
+      ctx.strokeStyle = sr.color;
+      ctx.lineWidth = sr.width || 1.75;
+      ctx.lineJoin = "round";
+      ctx.stroke();
+    }
+
+    chartMeta[id] = { pad: pad, pw: pw, ph: ph, minTs: minTs, tsSpan: tsSpan, cfg: cfg, w: w, h: h };
+  }
+
+  function renderCharts() {
+    drawLineChart("chartCpu", {
+      yMin: 0,
+      yMax: 100,
+      fmtY: function (v) { return Math.round(v) + "%"; },
+      series: [
+        { label: "Total", color: "#38bdf8", fill: "rgba(56,189,248,0.16)", width: 2, get: function (p) { return p.cpu; }, fmt: function (v) { return v.toFixed(1) + "%"; } },
+        { label: "Sys", color: "#f97316", width: 1.3, get: function (p) { return p.cpu_sys; }, fmt: function (v) { return v.toFixed(1) + "%"; } },
+        { label: "I/O Wait", color: "#facc15", width: 1.3, get: function (p) { return p.cpu_iowait; }, fmt: function (v) { return v.toFixed(1) + "%"; } }
+      ]
+    });
+
+    drawLineChart("chartMem", {
+      yMin: 0,
+      yMax: 100,
+      fmtY: function (v) { return Math.round(v) + "%"; },
+      series: [
+        {
+          label: "RAM Used", color: "#a78bfa", fill: "rgba(167,139,250,0.18)", width: 2,
+          get: function (p) { return p.mem_total ? (p.mem_used / p.mem_total) * 100 : 0; },
+          fmt: function (v, p) { return v.toFixed(1) + "% (" + fmtBytes(p.mem_used) + ")"; }
+        },
+        {
+          label: "Cached", color: "#60a5fa", width: 1.3,
+          get: function (p) { return p.mem_total ? (p.mem_cached / p.mem_total) * 100 : 0; },
+          fmt: function (v, p) { return v.toFixed(1) + "% (" + fmtBytes(p.mem_cached) + ")"; }
+        },
+        {
+          label: "Swap", color: "#f59e0b", width: 1.5,
+          get: function (p) { return p.swap_total ? (p.swap_used / p.swap_total) * 100 : 0; },
+          fmt: function (v, p) { return v.toFixed(1) + "% (" + fmtBytes(p.swap_used) + ")"; }
+        }
+      ]
+    });
+
+    drawLineChart("chartTemp", {
+      yMin: 30,
+      yMax: 90,
+      rightAxis: true,
+      fmtY: function (v) { return Math.round(v) + "°"; },
+      refs: [
+        { val: 70, color: "rgba(245,158,11,0.4)" },
+        { val: 80, color: "rgba(248,113,113,0.45)" }
+      ],
+      series: [
+        { label: "Temp", color: "#fb7185", fill: "rgba(251,113,133,0.12)", width: 2, get: function (p) { return p.temp; }, fmt: function (v) { return v.toFixed(1) + "°C"; } },
+        { label: "Load 1m", color: "#34d399", axis: "r", width: 1.6, get: function (p) { return p.load1; }, fmt: function (v) { return v.toFixed(2); } }
+      ]
+    });
+
+    if (state.ioMode === "disk") {
+      drawLineChart("chartIo", {
+        yMin: 0,
+        fmtY: function (v) { return v >= 1048576 ? (v / 1048576).toFixed(1) + "M" : (v >= 1024 ? Math.round(v / 1024) + "K" : Math.round(v)); },
+        series: [
+          { label: "Disk Read", color: "#22d3ee", fill: "rgba(34,211,238,0.14)", width: 1.8, get: function (p) { return p.disk_r_bps; }, fmt: fmtRate },
+          { label: "Disk Write", color: "#f59e0b", fill: "rgba(245,158,11,0.12)", width: 1.8, get: function (p) { return p.disk_w_bps; }, fmt: fmtRate }
+        ]
+      });
+    } else {
+      drawLineChart("chartIo", {
+        yMin: 0,
+        fmtY: function (v) { return v >= 1048576 ? (v / 1048576).toFixed(1) + "M" : (v >= 1024 ? Math.round(v / 1024) + "K" : Math.round(v)); },
+        series: [
+          { label: "Net RX ↓", color: "#34d399", fill: "rgba(52,211,153,0.14)", width: 1.8, get: function (p) { return p.net_rx_bps; }, fmt: fmtRate },
+          { label: "Net TX ↑", color: "#60a5fa", fill: "rgba(96,165,250,0.12)", width: 1.8, get: function (p) { return p.net_tx_bps; }, fmt: fmtRate }
+        ]
+      });
+    }
+  }
+
+  function nearestPoint(id, clientX) {
+    var m = chartMeta[id];
+    var pts = state.history;
+    if (!m || !pts || !pts.length) return null;
+    var rect = el(id).getBoundingClientRect();
+    var x = clientX - rect.left;
+    if (x < m.pad.l || x > m.pad.l + m.pw) return null;
+    var ts = m.minTs + ((x - m.pad.l) / m.pw) * m.tsSpan;
+    var best = pts[0], bestD = Math.abs(pts[0].ts - ts);
+    for (var i = 1; i < pts.length; i++) {
+      var d = Math.abs(pts[i].ts - ts);
+      if (d < bestD) { best = pts[i]; bestD = d; }
+    }
+    return best;
+  }
+
+  function bindChartInteractions(id) {
+    var c = el(id);
+    var tip = el("tooltip");
+    c.addEventListener("mousemove", function (ev) {
+      var m = chartMeta[id];
+      var pt = nearestPoint(id, ev.clientX);
+      if (!m || !pt) { tip.style.display = "none"; return; }
+      var html = '<div class="tt-ts">' + esc(new Date(pt.ts * 1000).toLocaleString()) + "</div>";
+      for (var i = 0; i < m.cfg.series.length; i++) {
+        var s = m.cfg.series[i];
+        var v = s.get(pt);
+        var txt = (v === null || v === undefined || !isFinite(v)) ? "—" : (s.fmt ? s.fmt(v, pt) : v);
+        html += '<div class="tt-row"><span class="tt-k"><i class="swatch" style="background:' + s.color + '"></i>' + esc(s.label) + '</span><span class="tt-v">' + esc(txt) + "</span></div>";
+      }
+      tip.innerHTML = html;
+      tip.style.display = "block";
+      var tx = ev.clientX + 14;
+      var ty = ev.clientY + 12;
+      if (tx + 190 > window.innerWidth) tx = ev.clientX - 185;
+      if (ty + 110 > window.innerHeight) ty = ev.clientY - 105;
+      tip.style.left = tx + "px";
+      tip.style.top = ty + "px";
+    });
+    c.addEventListener("mouseleave", function () { tip.style.display = "none"; });
+    c.addEventListener("click", function (ev) {
+      var pt = nearestPoint(id, ev.clientX);
+      if (!pt) return;
+      pinTimestamp(pt.ts);
+    });
+  }
+
+  function pinTimestamp(ts) {
+    state.pinnedTs = ts;
+    state.procMode = "pinned";
+    el("pinnedBtn").style.display = "inline-block";
+    el("clearPinBtn").style.display = "inline-block";
+    el("pinnedBtn").textContent = "At " + fmtTime(ts, true);
+    updateModeButtons();
+    renderCharts();
+    fetchJSON("/api/snapshot?ts=" + encodeURIComponent(ts)).then(function (data) {
+      state.pinnedData = data;
+      renderProcesses();
+    }).catch(function () {});
+  }
+
+  function clearPin() {
+    state.pinnedTs = null;
+    state.pinnedData = null;
+    el("pinnedBtn").style.display = "none";
+    el("clearPinBtn").style.display = "none";
+    if (state.procMode === "pinned") state.procMode = "now";
+    updateModeButtons();
+    renderCharts();
+    fetchProcesses();
+  }
+
+  function updateModeButtons() {
+    var btns = el("procModeSeg").querySelectorAll("button");
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].classList.toggle("active", btns[i].getAttribute("data-mode") === state.procMode);
+    }
+    el("procRangeLbl").textContent = state.range === "7d" ? "24h" : state.range;
+  }
+
+  function renderProcesses() {
+    var thead = el("procThead");
+    var tbody = el("procTbody");
+    var isRange = state.procMode === "range";
+    var isPinned = state.procMode === "pinned";
+
+    if (isRange) {
+      el("procTitle").textContent = "Top Resource Hogs (" + (state.range === "7d" ? "24h" : state.range) + ")";
+      thead.innerHTML = '<tr><th>Process</th><th>User</th><th class="r">Avg CPU</th><th class="r">Peak CPU</th><th class="r">Avg RAM</th><th class="r">Peak RAM</th><th class="r">Samples</th></tr>';
+      var items = state.procs || [];
+      if (!items.length) {
+        tbody.innerHTML = '<tr><td colspan="7" class="empty">No historical process snapshots yet (captured every 30s).</td></tr>';
+        return;
+      }
+      var rows = "";
+      for (var i = 0; i < items.length; i++) {
+        var p = items[i];
+        var key = "r:" + p.name;
+        var cpuCol = thresholdColor(p.max_cpu, 40, 75, "var(--cpu)");
+        rows += '<tr class="proc-row" data-key="' + esc(key) + '">';
+        rows += '<td><span class="proc-name">' + esc(p.name) + '</span><span class="proc-comm">' + esc(p.comm !== p.name ? p.comm : "") + "</span></td>";
+        rows += "<td>" + esc(p.user) + "</td>";
+        rows += '<td class="r num">' + p.avg_cpu.toFixed(1) + "%</td>";
+        rows += '<td class="r num">' + p.max_cpu.toFixed(1) + '% <span class="mini-bar"><span style="width:' + Math.min(100, p.max_cpu) + '%;background:' + cpuCol + '"></span></span></td>';
+        rows += '<td class="r num">' + fmtBytes(p.avg_mem_bytes) + "</td>";
+        rows += '<td class="r num">' + fmtBytes(p.max_mem_bytes) + " (" + p.max_mem_pct.toFixed(1) + "%)</td>";
+        rows += '<td class="r num">' + p.samples + "</td>";
+        rows += "</tr>";
+        if (state.expandedKey === key) {
+          rows += '<tr class="detail-row"><td colspan="7">cmd: ' + esc(p.cmdline) + "  |  last seen: " + esc(new Date(p.last_ts * 1000).toLocaleString()) + "  |  peak single-core: " + p.max_cpu_core.toFixed(1) + "%</td></tr>";
+        }
+      }
+      tbody.innerHTML = rows;
+      bindProcExpand();
+      return;
+    }
+
+    var list = isPinned ? (state.pinnedData && state.pinnedData.items ? state.pinnedData.items : []) : (state.procs || []);
+    if (isPinned && state.pinnedData) {
+      var tsTxt = state.pinnedData.matched_ts ? new Date(state.pinnedData.matched_ts * 1000).toLocaleString() : "none";
+      el("procTitle").textContent = "Snapshot · " + tsTxt;
+      var q = state.procQuery.trim().toLowerCase();
+      if (q) {
+        list = list.filter(function (p) {
+          return p.name.toLowerCase().indexOf(q) >= 0 || p.cmdline.toLowerCase().indexOf(q) >= 0 || p.user.toLowerCase().indexOf(q) >= 0 || String(p.pid) === q;
+        });
+      }
+      list = list.slice().sort(function (a, b) {
+        if (state.procSort === "mem") return b.mem_bytes - a.mem_bytes;
+        if (state.procSort === "name") return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+        return (b.cpu - a.cpu) || (b.mem_bytes - a.mem_bytes);
+      });
+    } else {
+      el("procTitle").textContent = "Live Processes";
+    }
+
+    thead.innerHTML = '<tr><th>Process</th><th class="r">PID</th><th>User</th><th class="r">CPU (all cores)</th><th class="r">1-core</th><th class="r">Memory</th><th class="r">Thr / St</th></tr>';
+    if (!list.length) {
+      tbody.innerHTML = '<tr><td colspan="7" class="empty">' + (isPinned ? "No process snapshot found near that timestamp yet." : "No matching processes.") + "</td></tr>";
+      return;
+    }
+    var out = "";
+    for (var j = 0; j < list.length; j++) {
+      var lp = list[j];
+      var lk = "p:" + lp.pid;
+      var cCol = thresholdColor(lp.cpu, 35, 70, "var(--cpu)");
+      var mCol = thresholdColor(lp.mem_pct, 35, 65, "var(--mem)");
+      out += '<tr class="proc-row" data-key="' + esc(lk) + '">';
+      out += '<td><span class="proc-name">' + esc(lp.name) + '</span><span class="proc-comm">' + esc(lp.comm !== lp.name ? lp.comm : "") + "</span></td>";
+      out += '<td class="r num" style="color:var(--muted)">' + lp.pid + "</td>";
+      out += "<td>" + esc(lp.user) + "</td>";
+      out += '<td class="r num">' + lp.cpu.toFixed(1) + '%<span class="mini-bar"><span style="width:' + Math.min(100, lp.cpu) + '%;background:' + cCol + '"></span></span></td>';
+      out += '<td class="r num" style="color:var(--muted)">' + lp.cpu_core.toFixed(0) + "%</td>";
+      out += '<td class="r num">' + fmtBytes(lp.mem_bytes) + ' (' + lp.mem_pct.toFixed(1) + '%)<span class="mini-bar"><span style="width:' + Math.min(100, lp.mem_pct) + '%;background:' + mCol + '"></span></span></td>';
+      out += '<td class="r num" style="color:var(--muted)">' + lp.threads + " · " + esc(lp.state) + "</td>";
+      out += "</tr>";
+      if (state.expandedKey === lk) {
+        out += '<tr class="detail-row"><td colspan="7">cmd: ' + esc(lp.cmdline) + "</td></tr>";
+      }
+    }
+    tbody.innerHTML = out;
+    bindProcExpand();
+  }
+
+  function bindProcExpand() {
+    var rows = el("procTbody").querySelectorAll("tr.proc-row");
+    for (var i = 0; i < rows.length; i++) {
+      rows[i].addEventListener("click", function () {
+        var k = this.getAttribute("data-key");
+        state.expandedKey = state.expandedKey === k ? null : k;
+        renderProcesses();
+      });
+    }
+  }
+
+  function fetchJSON(url) {
+    return fetch(url, { cache: "no-store" }).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    });
+  }
+
+  function fetchLiveAndHistory() {
+    var pLive = fetchJSON("/api/live").then(function (d) {
+      state.lastLiveOk = Date.now();
+      el("statusDot").className = "brand-dot";
+      renderLive(d);
+    }).catch(function () {
+      el("statusDot").className = "brand-dot err";
+    });
+
+    var pHist = fetchJSON("/api/history?range=" + encodeURIComponent(state.range)).then(function (d) {
+      state.history = d.points || [];
+      state.historySource = d.source || "raw";
+      renderCharts();
+    }).catch(function () {});
+
+    return Promise.all([pLive, pHist]);
+  }
+
+  function fetchProcesses() {
+    if (state.procMode === "pinned") { renderProcesses(); return Promise.resolve(); }
+    var rng = state.procMode === "range" ? (state.range === "7d" ? "24h" : state.range) : "now";
+    var url = "/api/processes?range=" + encodeURIComponent(rng) +
+      "&sort=" + encodeURIComponent(state.procSort) +
+      "&limit=40&q=" + encodeURIComponent(state.procQuery);
+    return fetchJSON(url).then(function (d) {
+      state.procs = d.items || [];
+      renderProcesses();
+    }).catch(function () {});
+  }
+
+  function refreshAll() {
+    fetchLiveAndHistory().then(fetchProcesses);
+  }
+
+  function restartTimer() {
+    if (state.timer) { clearInterval(state.timer); state.timer = null; }
+    if (state.refreshMs > 0) {
+      state.timer = setInterval(refreshAll, state.refreshMs);
+    }
+  }
+
+  // Controls
+  el("rangeSeg").addEventListener("click", function (ev) {
+    var b = ev.target.closest("button");
+    if (!b) return;
+    state.range = b.getAttribute("data-range");
+    var btns = el("rangeSeg").querySelectorAll("button");
+    for (var i = 0; i < btns.length; i++) btns[i].classList.toggle("active", btns[i] === b);
+    updateModeButtons();
+    refreshAll();
+  });
+
+  el("ioSeg").addEventListener("click", function (ev) {
+    var b = ev.target.closest("button");
+    if (!b) return;
+    state.ioMode = b.getAttribute("data-io");
+    var btns = el("ioSeg").querySelectorAll("button");
+    for (var i = 0; i < btns.length; i++) btns[i].classList.toggle("active", btns[i] === b);
+    renderCharts();
+  });
+
+  el("procModeSeg").addEventListener("click", function (ev) {
+    var b = ev.target.closest("button");
+    if (!b) return;
+    state.procMode = b.getAttribute("data-mode");
+    updateModeButtons();
+    fetchProcesses();
+  });
+
+  el("clearPinBtn").addEventListener("click", clearPin);
+
+  el("procSortSeg").addEventListener("click", function (ev) {
+    var b = ev.target.closest("button");
+    if (!b) return;
+    state.procSort = b.getAttribute("data-sort");
+    var btns = el("procSortSeg").querySelectorAll("button");
+    for (var i = 0; i < btns.length; i++) btns[i].classList.toggle("active", btns[i] === b);
+    fetchProcesses();
+  });
+
+  var searchTimer = null;
+  el("procSearch").addEventListener("input", function () {
+    state.procQuery = this.value;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(fetchProcesses, 150);
+  });
+
+  el("refreshSel").addEventListener("change", function () {
+    state.refreshMs = parseInt(this.value, 10) || 0;
+    restartTimer();
+  });
+
+  el("refreshBtn").addEventListener("click", refreshAll);
+
+  window.addEventListener("resize", renderCharts);
+
+  ["chartCpu", "chartMem", "chartTemp", "chartIo"].forEach(bindChartInteractions);
+
+  refreshAll();
+  restartTimer();
+})();
+</script>
+</body>
+</html>

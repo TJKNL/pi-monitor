@@ -1,0 +1,63 @@
+# pi-monitor
+
+Lightweight, zero-dependency Raspberry Pi resource monitor and web dashboard.
+
+Uses only the Python 3 standard library (`sqlite3`, `http.server`, `/proc`, `/sys`, and optional `vcgencmd`) plus a single self-contained HTML/Canvas UI (no build step, no external CDNs).
+
+## Features
+
+- **System telemetry over time:** CPU % (total, user, system, iowait, per-core bars), Memory & Cached & Swap, SoC temperature, `vcgencmd get_throttled` power/thermal flags, Load 1/5/15m, root disk usage + I/O throughput, and network RX/TX rates.
+- **Process tracking:** Live process list with both total-system CPU % and single-core CPU % (matching `htop`), RAM %, thread/state count, search filter, and expandable sanitized command lines.
+- **Historical spike investigation:** Saves top-process snapshots every 30s so you can view **Top Hogs** over a range (`15m`–`24h`) or **click any point on any chart** to inspect what was running at that timestamp.
+- **SD-card friendly storage:** SQLite WAL mode with batched flushes and automatic retention pruning:
+  - Raw 5s samples: 24 hours
+  - 1-minute rollups (with max spikes): 14 days
+  - Process snapshots (every 30s): 24 hours
+
+## Running locally
+
+```bash
+python3 monitor.py
+```
+
+Open `http://localhost:8099` (or `http://<pi-ip>:8099`).
+
+## Configuration (environment variables)
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `HOST` | `0.0.0.0` | Bind address (set `127.0.0.1` for local-only) |
+| `PORT` | `8099` | HTTP server port |
+| `SAMPLE_INTERVAL` | `5` | System sample interval in seconds (min `2`) |
+| `PROC_HISTORY_INTERVAL` | `30` | Process snapshot persistence interval in seconds (min `10`) |
+| `FLUSH_INTERVAL` | `15` | SQLite batch commit interval in seconds |
+| `DB_PATH` | `~/.local/share/pi-monitor/metrics.db` | SQLite database path |
+| `RAW_RETENTION_SEC` | `86400` | Raw sample retention (seconds) |
+| `ROLLUP_RETENTION_SEC` | `1209600` | 1-minute rollup retention (seconds) |
+| `PROC_RETENTION_SEC` | `86400` | Process snapshot retention (seconds) |
+
+## API endpoints (read-only)
+
+- `GET /api/health` — daemon status, last sample timestamp, DB size
+- `GET /api/live` — latest snapshot (system, cores, interfaces, throttle, daemon stats)
+- `GET /api/history?range=15m|1h|6h|24h|7d|14d` — downsampled time-series points
+- `GET /api/processes?range=now|15m|1h|6h|24h&sort=cpu|mem|name&limit=40&q=` — live or aggregated top consumers
+- `GET /api/snapshot?ts=<unix_ts>` — nearest stored process snapshot
+
+## systemd user service
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp pi-monitor.service ~/.config/systemd/user/pi-monitor.service
+systemctl --user daemon-reload
+systemctl --user enable --now pi-monitor.service
+systemctl --user status pi-monitor.service
+```
+
+Logs: `journalctl --user -u pi-monitor.service -f`
+
+## Security notes
+
+- Read-only telemetry only (no shell, no kill/restart controls).
+- Binds to `0.0.0.0:8099` by default with no auth (same trust level as LAN/Tailscale services). Set `HOST=127.0.0.1` in the unit file if you want localhost-only access.
+- Common secret flags (`--token`, `--api-key`, `PASSWORD=`, etc.) and long opaque tokens are redacted from displayed command lines.

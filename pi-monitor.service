@@ -1,0 +1,17 @@
+[Unit]
+Description=Lightweight Raspberry Pi Resource Monitor Dashboard
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Projects/pi-monitor
+ExecStart=/usr/bin/python3 %h/Projects/pi-monitor/monitor.py
+Environment=HOST=0.0.0.0
+Environment=PORT=8099
+Environment=SAMPLE_INTERVAL=5
+Environment=PROC_HISTORY_INTERVAL=30
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
