@@ -138,6 +138,63 @@ def decode_throttle(mask: int | None) -> dict:
     return {"raw": hex(mask), "mask": mask, "active": active, "past": past, "ok": mask == 0}
 
 
+GENERIC_SCRIPT_NAMES = frozenset(
+    {
+        "index.js",
+        "index.mjs",
+        "index.cjs",
+        "index.ts",
+        "server.js",
+        "server.mjs",
+        "server.cjs",
+        "app.js",
+        "app.py",
+        "main.js",
+        "main.py",
+        "cli.js",
+        "cli.py",
+        "run.py",
+        "__main__.py",
+        "wsgi.py",
+        "asgi.py",
+    }
+)
+_SKIP_PARENT_DIRS = frozenset(
+    {
+        "dist",
+        "build",
+        "src",
+        "lib",
+        "bin",
+        "out",
+        "app",
+        "pkg",
+        "cmd",
+        "scripts",
+        "home",
+        "opt",
+        "srv",
+        "usr",
+        "var",
+        "root",
+        "etc",
+        "tmp",
+        "[REDACTED]",
+    }
+)
+
+
+def _script_label(path: str) -> str:
+    base = os.path.basename(path)
+    if not base or base not in GENERIC_SCRIPT_NAMES:
+        return base
+    dirs = [d for d in os.path.dirname(path).split("/") if d and d not in (".", "..")]
+    for parent in reversed(dirs):
+        if parent not in _SKIP_PARENT_DIRS:
+            return f"{parent}/{base}"
+    return base
+
+
 def friendly_proc_name(comm: str, cmdline: str) -> str:
     if not cmdline:
         return comm
@@ -150,9 +207,9 @@ def friendly_proc_name(comm: str, cmdline: str) -> str:
                 return f"{parts[idx + 1]} (py)"
         for p in parts[1:]:
             if not p.startswith("-") and p != "[REDACTED]":
-                base = os.path.basename(p)
-                if base and base != "-c":
-                    return f"{base} (py)"
+                label = _script_label(p)
+                if label and label != "-c":
+                    return f"{label} (py)"
                 break
     if comm == "MainThread" and parts:
         exe_base = os.path.basename(parts[0])
@@ -165,9 +222,9 @@ def friendly_proc_name(comm: str, cmdline: str) -> str:
     if comm in ("node", "MainThread") and len(parts) > 1:
         for p in parts[1:]:
             if not p.startswith("-") and p != "[REDACTED]":
-                base = os.path.basename(p)
-                if base:
-                    return f"{base} ({'node' if comm == 'node' else 'mt'})"
+                label = _script_label(p)
+                if label:
+                    return f"{label} ({'node' if comm == 'node' else 'mt'})"
                 break
     return comm
 

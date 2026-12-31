@@ -71,7 +71,15 @@ class TestHelpers(unittest.TestCase):
         )
         self.assertEqual(
             server.friendly_proc_name("node", "node /srv/web/index.js"),
-            "index.js (node)",
+            "web/index.js (node)",
+        )
+        self.assertEqual(
+            server.friendly_proc_name("MainThread", "/usr/bin/node /opt/my-svc/dist/index.js --port 3000"),
+            "my-svc/index.js (mt)",
+        )
+        self.assertEqual(
+            server.friendly_proc_name("python3", "/usr/bin/python3 /opt/my-api/src/main.py"),
+            "my-api/main.py (py)",
         )
         self.assertEqual(
             server.friendly_proc_name("MainThread", "/usr/local/bin/my-daemon --serve"),
@@ -81,6 +89,7 @@ class TestHelpers(unittest.TestCase):
             server.friendly_proc_name("MainThread", "node /srv/app/server.mjs"),
             "server.mjs (mt)",
         )
+        self.assertEqual(server.friendly_proc_name("node", "node index.js"), "index.js (node)")
         self.assertEqual(server.friendly_proc_name("sshd", ""), "sshd")
         self.assertEqual(server.friendly_proc_name("dbus-daemon", "dbus-daemon --system"), "dbus-daemon")
 
