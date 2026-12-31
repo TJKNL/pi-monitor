@@ -26,7 +26,7 @@ jobs:
           trap 'rm -f "$TMPJS"' EXIT
           python3 -c 'import re,pathlib,sys; h=pathlib.Path("pi_monitor/static/index.html").read_text(); m=re.search(r"<script>(.*)</script>",h,re.S); assert m, "no script tag"; pathlib.Path(sys.argv[1]).write_text(m.group(1))' "$TMPJS"
           node --check "$TMPJS"
-      - name: Build wheel and verify static asset is bundled
+      - name: Build wheel and verify static assets are bundled
         run: |
           uv build --out-dir dist
-          python3 -c 'import glob,zipfile; whls=glob.glob("dist/*.whl"); assert whls, "no wheel"; names=zipfile.ZipFile(whls[0]).namelist(); assert "pi_monitor/static/index.html" in names, f"missing static asset in {names}"'
+          python3 -c 'import glob,zipfile; whls=glob.glob("dist/*.whl"); assert whls, "no wheel"; names=zipfile.ZipFile(whls[0]).namelist(); missing=[p for p in ("pi_monitor/static/index.html","pi_monitor/static/favicon.svg") if p not in names]; assert not missing, f"missing static assets: {missing}"'

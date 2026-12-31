@@ -1136,16 +1136,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _send_html(self, path: Path) -> None:
+    def _send_asset(
+        self,
+        path: Path,
+        content_type: str,
+        cache_control: str = "no-cache",
+    ) -> None:
         try:
             body = path.read_bytes()
         except OSError:
             self._send_json({"error": "dashboard asset not found"}, 404)
             return
         self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Cache-Control", cache_control)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
@@ -1157,7 +1162,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
         qs = urllib.parse.parse_qs(parsed.query)
 
         if path in ("/", "/index.html"):
-            self._send_html(STATIC_DIR / "index.html")
+            self._send_asset(STATIC_DIR / "index.html", "text/html; charset=utf-8")
+            return
+        if path == "/favicon.svg":
+            self._send_asset(
+                STATIC_DIR / "favicon.svg",
+                "image/svg+xml; charset=utf-8",
+                cache_control="public, max-age=86400",
+            )
             return
         if path == "/favicon.ico":
             self.send_response(204)

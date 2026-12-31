@@ -87,7 +87,12 @@ class TestHelpers(unittest.TestCase):
     def test_static_dashboard_exists(self) -> None:
         html_path = server.STATIC_DIR / "index.html"
         self.assertTrue(html_path.is_file(), f"Missing dashboard asset: {html_path}")
-        self.assertIn("<canvas", html_path.read_text(encoding="utf-8"))
+        html = html_path.read_text(encoding="utf-8")
+        self.assertIn("<canvas", html)
+        self.assertIn('href="/favicon.svg"', html)
+        favicon_path = server.STATIC_DIR / "favicon.svg"
+        self.assertTrue(favicon_path.is_file(), f"Missing favicon asset: {favicon_path}")
+        self.assertIn("<svg", favicon_path.read_text(encoding="utf-8"))
 
 
 class TestCollectorStorage(unittest.TestCase):
